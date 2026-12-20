@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sugarloop production dashboard</title>
+<meta name="claude:search" content="Working prototype of a daily inventory and production dashboard for a donut chain. Staff enter opening stock, production, sales, wastage and sell-out times per branch; the page reconciles stock, checks batch yield, forecasts tomorrow from the last six matching weekdays and splits finishing 70/30 into a morning and an afternoon wave. Uses sample data.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Plan: berry accent on a lavender-tinted neutral; ops-console layout: summary tiles first, then tabbed working tables. */
+:root{
+  --bg:#f5f3fa;--surface:#ffffff;--ink:#1c1830;--muted:#6a6580;--line:#e3dff0;
+  --accent:#c0246b;--accent-soft:#fbe3ee;--accent-ink:#ffffff;
+  --good:#1f8a5b;--good-soft:#dff3ea;--warn:#a96a0c;--warn-soft:#fbefd5;--bad:#c0392b;--bad-soft:#fbe0dc;
+  --f-display:"Bricolage Grotesque","DM Sans",system-ui,sans-serif;--f-body:"DM Sans",system-ui,sans-serif;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#14111f;--surface:#1d1930;--ink:#f0edf8;--muted:#a29cba;--line:#322c4a;
+  --accent:#ff6fa5;--accent-soft:#3a1c2f;--accent-ink:#1a0d14;
+  --good:#4cc38a;--good-soft:#16352a;--warn:#e5b04f;--warn-soft:#3a2d12;--bad:#ff7a6b;--bad-soft:#3d1c19;color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --bg:#14111f;--surface:#1d1930;--ink:#f0edf8;--muted:#a29cba;--line:#322c4a;
+  --accent:#ff6fa5;--accent-soft:#3a1c2f;--accent-ink:#1a0d14;
+  --good:#4cc38a;--good-soft:#16352a;--warn:#e5b04f;--warn-soft:#3a2d12;--bad:#ff7a6b;--bad-soft:#3d1c19;color-scheme:dark;}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--f-body);font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:18px}
+h1,h2,h3{font-family:var(--f-display);margin:0;text-wrap:balance;letter-spacing:-.01em}
+h1{font-size:28px;line-height:1.1}
+h2{font-size:19px}
+h3{font-size:15px}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+
+<style>
+.top{display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;align-items:flex-end}
+.brand{display:flex;flex-direction:column;gap:4px}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--accent)}
+.badge i{width:10px;height:10px;border-radius:50%;border:3px solid var(--accent);display:inline-block}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.seg{display:inline-flex;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;padding:6px 12px;border-radius:7px;cursor:pointer;color:var(--muted);font-weight:500}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);font-weight:700}
+.sample{background:var(--warn-soft);color:var(--warn);border-radius:8px;padding:8px 12px;font-size:13px}
+</style>
+<header class="top">
+  <div class="brand">
+    <span class="badge"><i></i>Sugarloop</span>
+    <h1>Smart production dashboard</h1>
+    <span class="muted small" id="dateline"></span>
+  </div>
+  <div class="controls">
+    <div class="seg" id="branchSeg" role="group" aria-label="Branch"></div>
+  </div>
+</header>
+<div class="sample"><b>Sample data.</b> Branch names, flavours and every figure here are made up to demonstrate the workflow. Edit any white cell and the whole dashboard recalculates.</div>
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:2px;border-left:5px solid var(--line)}
+.tile.good{border-left-color:var(--good)}.tile.warn{border-left-color:var(--warn)}.tile.bad{border-left-color:var(--bad)}
+.tile .lab{font-size:13px;color:var(--muted)}
+.tile .val{font-family:var(--f-display);font-size:32px;font-weight:700;line-height:1.1}
+.tile .sub{font-size:12.5px;color:var(--muted)}
+</style>
+<section class="tiles" id="tiles" aria-label="Key figures"></section>
+
+<style>
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);overflow-x:auto}
+.tabs button{border:0;background:transparent;padding:10px 14px;cursor:pointer;color:var(--muted);font-weight:500;border-bottom:3px solid transparent;white-space:nowrap}
+.tabs button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent);font-weight:700}
+.panel{display:flex;flex-direction:column;gap:16px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:640px}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:right;font-weight:700;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+tfoot td{font-weight:700;border-top:2px solid var(--line)}
+td input{width:64px;text-align:right;padding:5px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+td input[type="time"]{width:104px}
+td input:focus{background:var(--surface)}
+.pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:700}
+.pill.good{background:var(--good-soft);color:var(--good)}.pill.warn{background:var(--warn-soft);color:var(--warn)}.pill.bad{background:var(--bad-soft);color:var(--bad)}
+.note{font-size:13px;color:var(--muted)}
+.ctl{display:flex;flex-wrap:wrap;gap:18px;align-items:center}
+.ctl label{display:flex;flex-direction:column;gap:2px;font-size:13px;color:var(--muted);min-width:200px}
+.ctl label b{color:var(--ink);font-size:15px}
+.ctl input[type=range]{width:100%;accent-color:var(--accent)}
+.bars{display:flex;flex-direction:column;gap:8px}
+.bar{display:grid;grid-template-columns:minmax(90px,150px) 1fr 52px;gap:10px;align-items:center;font-size:14px}
+.bar .track{height:14px;background:var(--bg);border-radius:7px;overflow:hidden;position:relative}
+.bar .fill{height:100%;border-radius:7px;background:var(--accent)}
+.bar .fill.good{background:var(--good)}.bar .fill.warn{background:var(--warn)}.bar .fill.bad{background:var(--bad)}
+.bar .v{text-align:right;font-weight:700}
+.hist{display:inline-flex;align-items:flex-end;gap:2px;height:26px;vertical-align:middle}
+.hist span{width:6px;background:var(--line);border-radius:2px 2px 0 0;display:block}
+.hist span.so{background:var(--warn)}
+.attn{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.attn li{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border-radius:8px;background:var(--bg)}
+.attn .pill{flex:none;margin-top:1px}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;counter-reset:s}
+.step{border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:4px;background:var(--bg)}
+.step.on{border-color:var(--accent);background:var(--accent-soft)}
+.step .n{font-size:12px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.05em}
+svg text{fill:var(--muted);font-family:var(--f-body)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+</style>
+<nav class="tabs" role="tablist" id="tabs"></nav>
+
+<!-- OVERVIEW -->
+<section class="panel" id="p-overview" role="tabpanel">
+  <div class="grid2">
+    <div class="card">
+      <h2>Needs attention today</h2>
+      <ul class="attn" id="attn"></ul>
+    </div>
+    <div class="card">
+      <h2>Wastage, last six matching weekdays</h2>
+      <div id="trend"></div>
+      <div class="note">Waste as a share of units produced, same weekday each week.</div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>How the daily loop runs</h2>
+    <div class="steps" id="steps"></div>
+  </div>
+  <div class="card">
+    <h2>Technology roadmap</h2>
+    <div class="steps">
+      <div class="step on"><span class="n">Phase 1 · this prototype</span><b>Digital recording</b><span class="small muted">Mobile form for production, sales, wastage and sell-out times. In production this would be Google Sheets with AppSheet.</span></div>
+      <div class="step"><span class="n">Phase 2</span><b>Smart production planning</b><span class="small muted">Automatic reconciliation, weekday forecasts and second-wave recommendations, shown on the Reconcile and Plan tabs.</span></div>
+      <div class="step"><span class="n">Phase 3</span><b>AI integration</b><span class="small muted">Once enough reliable data exists, add AI-assisted forecasting that flags unusual demand and recommends quantities per flavour.</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- DAILY ENTRY -->
+<section class="panel" id="p-entry" role="tabpanel" hidden>
+  <div class="card">
+    <h2>Daily entry and closing reconciliation</h2>
+    <p class="note" style="margin:0">Staff enter the white cells. Expected closing = opening + usable made − sold − wasted. The difference against the counted closing stock shows what is missing or recorded wrongly.</p>
+    <div class="scroll"><table id="entryTable">
+      <thead><tr><th>Flavour</th><th>Opening</th><th>Dough planned</th><th>Usable made</th><th>Sold</th><th>Wasted</th><th>Counted closing</th><th>Sold out at</th><th>Expected closing</th><th>Difference</th></tr></thead>
+      <tbody></tbody>
+      <tfoot></tfoot>
+    </table></div>
+  </div>
+</section>
+
+<!-- PLAN -->
+<section class="panel" id="p-plan" role="tabpanel" hidden>
+  <div class="card">
+    <h2 id="planTitle">Production plan</h2>
+    <div class="ctl">
+      <label>Special event or promotion uplift <b id="evLab"></b><input type="range" id="ev" min="0" max="50" step="5" aria-label="Event uplift percent"></label>
+      <label>Sell-out correction <b id="suLab"></b><input type="range" id="su" min="0" max="30" step="5" aria-label="Sell-out correction percent"></label>
+    </div>
+    <p class="note" style="margin:0">Forecast = average of sales on the last six matching weekdays. Days when a flavour sold out count for more (the sell-out correction), because real demand was higher than what was sold. About 70% is finished in the morning; the remaining 30% is set in the afternoon from how sales are pacing.</p>
+    <div class="scroll"><table id="planTable">
+      <thead><tr><th>Flavour</th><th>Last 6 weeks</th><th>Baseline</th><th>Forecast</th><th>Morning wave (70%)</th><th>Sold by 2 pm</th><th>Afternoon wave</th><th>Day total</th></tr></thead>
+      <tbody></tbody>
+      <tfoot></tfoot>
+    </table></div>
+    <div class="legend"><span><i style="background:var(--warn)"></i>Sold out that day</span><span><i style="background:var(--line)"></i>Normal day</span></div>
+    <p class="note" style="margin:0">Afternoon rule (an assumption to tune): 65% of a day's sales are expected by 2 pm. The afternoon wave scales with the ratio of actual to expected sales by 2 pm, never below zero and never above half the day's forecast.</p>
+  </div>
+</section>
+
+<!-- WASTE -->
+<section class="panel" id="p-waste" role="tabpanel" hidden>
+  <div class="grid2">
+    <div class="card">
+      <h2>Wastage by flavour, today</h2>
+      <div class="bars" id="wasteBars"></div>
+      <div class="legend"><span><i style="background:var(--good)"></i>Under 10%</span><span><i style="background:var(--warn)"></i>10–15%</span><span><i style="background:var(--bad)"></i>Over 15%</span></div>
+    </div>
+    <div class="card">
+      <h2>Kitchen yield check</h2>
+      <div class="bars" id="yieldBars"></div>
+      <div class="note">Usable donuts as a share of dough planned. Low yield points to breakage, burnt batches or filling losses in the kitchen, not to weak demand.</div>
+    </div>
+  </div>
+</section>
+
+<footer class="note">Thresholds (waste 10% and 15%, yield 95%, 9 am–9 pm trading hours, lost-sales estimate at 25% of the pace before sell-out) are placeholders. Set them with management before real use.</footer>
+</div>
+
+<script>
+(function(){
+const FL=[["Glazed",120],["Chocolate Dip",95],["Boston Cream",70],["Strawberry Sprinkle",85],["Oreo Crunch",60],["Biscoff",55],["Vanilla Sugar",65],["Nutella",50]];
+const BR=[{name:"Branch 1",m:1},{name:"Branch 2",m:.75},{name:"Branch 3",m:.55}];
+const TABS=[["overview","Overview"],["entry","Daily entry"],["plan","Forecast and plan"],["waste","Waste and yield"]];
+const HOURS_OPEN=9,HOURS_CLOSE=21,ALPHA=.25,MORNING=.7,EARLY=.65;
+const $=id=>document.getElementById(id);
+function rng(s){s=(s>>>0)||1;return()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296}}
+
+// ---- sample history (fixed, so every reader sees the same numbers)
+const HIST=BR.map((b,bi)=>FL.map((f,fi)=>{const r=rng(bi*977+fi*131+7);
+  return Array.from({length:6},()=>{const sold=Math.round(f[1]*b.m*(.82+r()*.34));const out=r()<.25;
+    const made=out?sold:Math.round(sold*(1.1+r()*.22));return{sold,out,made,wasted:out?0:made-sold};});}));
+
+function defaultState(){
+  const ent=BR.map((b,bi)=>FL.map((f,fi)=>{const r=rng(bi*313+fi*57+3);
+    const base=Math.round(f[1]*b.m*(.9+r()*.2));const open=Math.round(r()*6);
+    const outT=r()<.3?["13:45","15:15","16:30"][Math.floor(r()*3)]:"";
+    const made=Math.round(base*(outT?.92:1.12));
+    const sold=outT?made+open:Math.round((made+open)*.88);
+    const left=made+open-sold;const waste=Math.round(left*.7);const exp=left-waste;
+    const vv=r()<.4?[-3,-2,-1,1][Math.floor(r()*4)]:0;
+    return{open,plan:made+Math.round(made*(.01+r()*.09)),made,sold,waste,count:Math.max(0,exp+vv),out:outT};}));
+  const pace=BR.map((b,bi)=>FL.map((f,fi)=>{const r=rng(bi*53+fi*17+9);return Math.round(f[1]*b.m*EARLY*(.8+r()*.4));}));
+  return{tab:"overview",br:0,event:0,su:15,ent,pace};
+}
+let st;
+
+// ---- calculations
+const sum=a=>a.reduce((x,y)=>x+y,0);
+function tHours(t){if(!t)return null;const p=t.split(":");return (+p[0])+(+p[1])/60;}
+function calc(e){const exp=e.open+e.made-e.sold-e.waste;return{exp,diff:e.count-exp};}
+function lost(e){const t=tHours(e.out);if(t==null||t<=HOURS_OPEN||t>=HOURS_CLOSE)return 0;return Math.round(e.sold/(t-HOURS_OPEN)*ALPHA*(HOURS_CLOSE-t));}
+function forecast(bi,fi){const h=HIST[bi][fi];const base=sum(h.map(x=>x.sold))/h.length;
+  const adj=sum(h.map(x=>x.sold*(x.out?1+st.su/100:1)))/h.length;
+  const F=Math.round(adj*(1+st.event/100));const am=Math.round(F*MORNING);
+  const p=st.pace[bi][fi];const pr=F>0?p/(EARLY*F):1;
+  const pmBase=F-am;const pm=Math.max(0,Math.min(Math.round(F*.5),Math.round(pmBase*pr)));
+  return{base:Math.round(base),F,am,pm,total:am+pm};}
+function kpis(bi){const E=st.ent[bi];
+  const avail=sum(E.map(e=>e.open+e.made)),wasted=sum(E.map(e=>e.waste));
+  const plan=sum(E.map(e=>e.plan)),made=sum(E.map(e=>e.made));
+  const sold=sum(E.map(e=>e.sold)),lostU=sum(E.map(lost));
+  const absDiff=sum(E.map(e=>Math.abs(calc(e).diff)));
+  return{waste:avail?wasted/avail*100:0,yld:plan?made/plan*100:0,served:sold+lostU?sold/(sold+lostU)*100:100,absDiff,lostU,sold,wasted,avail};}
+const cls=(v,g,w,inv)=>inv?(v>=g?"good":v>=w?"warn":"bad"):(v<=g?"good":v<=w?"warn":"bad");
+const f1=v=>(Math.round(v*10)/10).toFixed(1);
+
+// ---- build static structure once
+function build(){
+  $("branchSeg").innerHTML=BR.map((b,i)=>`<button type="button" data-br="${i}" aria-pressed="false">${b.name}</button>`).join("");
+  $("tabs").innerHTML=TABS.map(t=>`<button type="button" role="tab" data-tab="${t[0]}" aria-selected="false">${t[1]}</button>`).join("");
+  const rows=FL.map((f,i)=>`<tr><td>${f[0]}</td>
+    ${["open","plan","made","sold","waste","count"].map(k=>`<td><input type="number" min="0" inputmode="numeric" id="e-${k}-${i}" data-k="${k}" data-i="${i}" aria-label="${f[0]} ${k}"></td>`).join("")}
+    <td><input type="time" id="e-out-${i}" data-k="out" data-i="${i}" aria-label="${f[0]} sold out time"></td>
+    <td id="c-exp-${i}"></td><td id="c-diff-${i}"></td></tr>`).join("");
+  document.querySelector("#entryTable tbody").innerHTML=rows;
+  document.querySelector("#planTable tbody").innerHTML=FL.map((f,i)=>`<tr><td>${f[0]}</td><td id="p-h-${i}"></td><td id="p-b-${i}"></td><td id="p-f-${i}"></td><td id="p-am-${i}"></td>
+    <td><input type="number" min="0" inputmode="numeric" id="p-pace-${i}" data-i="${i}" aria-label="${f[0]} sold by 2 pm"></td><td id="p-pm-${i}"></td><td id="p-t-${i}"></td></tr>`).join("");
+}
+
+function fillInputs(){
+  const E=st.ent[st.br];
+  FL.forEach((f,i)=>{["open","plan","made","sold","waste","count","out"].forEach(k=>{$("e-"+k+"-"+i).value=E[i][k];});$("p-pace-"+i).value=st.pace[st.br][i];});
+  $("ev").value=st.event;$("su").value=st.su;
+}
+
+// ---- update computed output
+function update(){
+  const bi=st.br,E=st.ent[bi],K=kpis(bi);
+  document.querySelectorAll("#branchSeg button").forEach(b=>b.setAttribute("aria-pressed",String(+b.dataset.br===bi)));
+  document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.tab===st.tab)));
+  TABS.forEach(t=>{$("p-"+t[0]).hidden=t[0]!==st.tab;});
+  const d=new Date(),tm=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1);
+  const fmt=(x,o)=>x.toLocaleDateString(undefined,o);
+  $("dateline").textContent=BR[bi].name+" · today "+fmt(d,{weekday:"long",day:"numeric",month:"short"});
+  $("planTitle").textContent="Production plan for "+fmt(tm,{weekday:"long",day:"numeric",month:"short"});
+  // tiles
+  const tiles=[
+    ["Wastage",f1(K.waste)+"%",cls(K.waste,10,15),K.wasted+" of "+K.avail+" donuts available were written off"],
+    ["Demand served",f1(K.served)+"%",cls(K.served,95,90,true),"Est. "+K.lostU+" sales lost to early sell-outs"],
+    ["Batch yield",f1(K.yld)+"%",cls(K.yld,95,90,true),"Usable donuts vs dough planned"],
+    ["Stock difference",K.absDiff+" units",K.absDiff<=2?"good":K.absDiff<=8?"warn":"bad","Expected vs counted closing stock"]];
+  $("tiles").innerHTML=tiles.map(t=>`<div class="tile ${t[2]}"><span class="lab">${t[0]}</span><span class="val">${t[1]}</span><span class="sub">${t[3]}</span></div>`).join("");
+  // entry
+  let te=0,td=0;
+  FL.forEach((f,i)=>{const c=calc(E[i]);te+=c.exp;td+=Math.abs(c.diff);
+    $("c-exp-"+i).textContent=c.exp;
+    $("c-diff-"+i).innerHTML=c.diff===0?'<span class="pill good">Matches</span>':`<span class="pill ${Math.abs(c.diff)>=2?"bad":"warn"}">${c.diff<0?(-c.diff)+" missing":c.diff+" extra"}</span>`;});
+  const tot=k=>sum(E.map(e=>e[k]));
+  document.querySelector("#entryTable tfoot").innerHTML=`<tr><td>Total</td><td>${tot("open")}</td><td>${tot("plan")}</td><td>${tot("made")}</td><td>${tot("sold")}</td><td>${tot("waste")}</td><td>${tot("count")}</td><td></td><td>${te}</td><td>${td} off</td></tr>`;
+  // plan
+  $("evLab").textContent="+"+st.event+"%";$("suLab").textContent="+"+st.su+"%";
+  let sb=0,sf=0,sa=0,sp=0,st2=0;
+  FL.forEach((f,i)=>{const r=forecast(bi,i),h=HIST[bi][i],mx=Math.max(...h.map(x=>x.sold));
+    $("p-h-"+i).innerHTML='<span class="hist" aria-label="Sales on the last six matching weekdays">'+h.map(x=>`<span class="${x.out?"so":""}" style="height:${Math.max(3,Math.round(x.sold/mx*26))}px" title="${x.sold} sold${x.out?", sold out":""}"></span>`).join("")+"</span>";
+    $("p-b-"+i).textContent=r.base;$("p-f-"+i).innerHTML="<b>"+r.F+"</b>";$("p-am-"+i).textContent=r.am;$("p-pm-"+i).textContent=r.pm;$("p-t-"+i).innerHTML="<b>"+r.total+"</b>";
+    sb+=r.base;sf+=r.F;sa+=r.am;sp+=r.pm;st2+=r.total;});
+  document.querySelector("#planTable tfoot").innerHTML=`<tr><td>Total</td><td></td><td>${sb}</td><td>${sf}</td><td>${sa}</td><td>${sum(st.pace[bi])}</td><td>${sp}</td><td>${st2}</td></tr>`;
+  // waste + yield bars
+  $("wasteBars").innerHTML=FL.map((f,i)=>({n:f[0],v:(E[i].open+E[i].made)?E[i].waste/(E[i].open+E[i].made)*100:0})).sort((a,b)=>b.v-a.v)
+    .map(x=>`<div class="bar"><span>${x.n}</span><span class="track"><span class="fill ${cls(x.v,10,15)}" style="width:${Math.min(100,x.v*3.3)}%;display:block"></span></span><span class="v">${f1(x.v)}%</span></div>`).join("");
+  $("yieldBars").innerHTML=FL.map((f,i)=>({n:f[0],v:E[i].plan?E[i].made/E[i].plan*100:100,l:E[i].plan-E[i].made})).sort((a,b)=>a.v-b.v)
+    .map(x=>`<div class="bar"><span>${x.n}</span><span class="track"><span class="fill ${cls(x.v,95,90,true)}" style="width:${Math.min(100,x.v)}%;display:block"></span></span><span class="v">${f1(x.v)}%</span></div>`).join("");
+  // attention
+  const A=[];
+  FL.forEach((f,i)=>{const e=E[i],c=calc(e);
+    if(Math.abs(c.diff)>=2)A.push(["bad","Stock",`${f[0]}: ${Math.abs(c.diff)} ${c.diff<0?"missing":"extra"} at closing. Recount or check the sales entry.`]);
+    const wp=(e.open+e.made)?e.waste/(e.open+e.made)*100:0;
+    if(wp>15)A.push(["warn","Waste",`${f[0]}: ${f1(wp)}% written off. Lower tomorrow's afternoon wave.`]);
+    const t=tHours(e.out);if(t&&t<15)A.push(["warn","Sell-out",`${f[0]} sold out at ${e.out}. Raise the morning wave or the forecast.`]);
+    const y=e.plan?e.made/e.plan*100:100;if(y<92)A.push(["warn","Yield",`${f[0]}: only ${f1(y)}% of the dough became usable donuts. Check the kitchen.`]);});
+  $("attn").innerHTML=A.length?A.map(a=>`<li><span class="pill ${a[0]}">${a[1]}</span><span>${a[2]}</span></li>`).join(""):'<li><span class="pill good">Clear</span><span>Nothing to flag for this branch.</span></li>';
+  // trend
+  const w=Array.from({length:6},(_,k)=>{const h=FL.map((f,i)=>HIST[bi][i][k]);const m=sum(h.map(x=>x.made));return m?sum(h.map(x=>x.wasted))/m*100:0;});
+  drawTrend(w,tm);
+  $("steps").innerHTML=[["1 Record","Every branch logs opening stock, production, sales, wastage and sell-out time."],["2 Reconcile","At closing, expected stock is compared with the count. See Daily entry."],["3 Check yield","The kitchen compares dough planned with usable donuts. See Waste and yield."],["4 Forecast","Tomorrow comes from the last six matching weekdays plus sell-out and event adjustments."],["5 Second wave","70% finished in the morning, 30% adjusted in the afternoon. See Forecast and plan."]]
+    .map((s,i)=>`<div class="step"><span class="n">${s[0].split(" ")[0]}</span><b>${s[0].slice(2)}</b><span class="small muted">${s[1]}</span></div>`).join("");
+}
+
+function drawTrend(vals,tm){
+  const W=480,H=190,L=34,R=14,T=16,B=34,mx=Math.max(20,Math.ceil(Math.max(...vals)/5)*5);
+  const x=i=>L+i*(W-L-R)/(vals.length-1),y=v=>T+(H-T-B)*(1-v/mx);
+  let g="";for(let k=0;k<=4;k++){const v=mx*k/4;g+=`<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end" font-size="12">${Math.round(v)}%</text>`;}
+  const pts=vals.map((v,i)=>[x(i),y(v)]);
+  const line=pts.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" ");
+  const area=line+` L${pts[pts.length-1][0]} ${y(0)} L${pts[0][0]} ${y(0)} Z`;
+  const labs=vals.map((v,i)=>{const d=new Date(tm.getFullYear(),tm.getMonth(),tm.getDate()-7*(vals.length-i));return `<text x="${x(i)}" y="${H-12}" text-anchor="middle" font-size="12">${d.getDate()}/${d.getMonth()+1}</text>`}).join("");
+  const l=pts[pts.length-1];
+  $("trend").innerHTML=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Wastage percent for the last six matching weekdays, latest ${f1(vals[vals.length-1])}%">${g}<path d="${area}" fill="var(--accent)" opacity=".12"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>${pts.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="3.5" fill="var(--accent)"/>`).join("")}<circle cx="${l[0]}" cy="${l[1]}" r="6" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/><text x="${l[0]}" y="${l[1]-12}" text-anchor="end" font-size="13" font-weight="700" style="fill:var(--ink)">${f1(vals[vals.length-1])}%</text>${labs}</svg>`;
+}
+
+// ---- events
+function snap(){window.claude?.hot?.snapshot?.(()=>({st}));}
+function wire(){
+  $("branchSeg").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;st.br=+b.dataset.br;fillInputs();update();snap();});
+  $("tabs").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;st.tab=b.dataset.tab;update();snap();});
+  $("entryTable").addEventListener("input",e=>{const t=e.target;if(!t.dataset.k)return;
+    st.ent[st.br][+t.dataset.i][t.dataset.k]=t.dataset.k==="out"?t.value:Math.max(0,Math.round(+t.value||0));update();snap();});
+  $("planTable").addEventListener("input",e=>{const t=e.target;if(t.dataset.i==null)return;st.pace[st.br][+t.dataset.i]=Math.max(0,Math.round(+t.value||0));update();snap();});
+  $("ev").addEventListener("input",e=>{st.event=+e.target.value;update();snap();});
+  $("su").addEventListener("input",e=>{st.su=+e.target.value;update();snap();});
+}
+function start(d){st=d&&d.st&&d.st.ent?d.st:defaultState();build();fillInputs();wire();update();}
+const h=window.claude&&window.claude.hot;
+if(h&&h.ready)h.ready(start);else start({});
+})();
+</script>
+</body>
+</html>
